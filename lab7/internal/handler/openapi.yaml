@@ -1,0 +1,439 @@
+openapi: 3.0.3
+info:
+  title: Webapp Labs API
+  version: 3.0.0
+  description: |
+    Учебный REST API: регистрация, вход и профиль пользователя.
+
+    Аутентификация: `POST /auth/login` выдаёт JWT. Дальше его нужно передавать
+    в заголовке `Authorization: Bearer <token>`.
+servers:
+  - url: http://localhost:8080
+tags:
+  - name: auth
+    description: Регистрация и вход (без токена)
+  - name: me
+    description: Профиль текущего пользователя
+  - name: users
+    description: Просмотр пользователей
+  - name: posts
+    description: Посты, лайки, оптимистичная блокировка
+paths:
+  /health:
+    get:
+      summary: Проверка живости сервиса
+      responses:
+        "200":
+          description: Сервис работает
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Зарегистрироваться
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+      responses:
+        "201":
+          description: Пользователь создан
+          headers:
+            Location:
+              description: URL созданного ресурса
+              schema: { type: string, example: /users/1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Войти и получить токен
+      description: >
+        На неверный пароль и на несуществующий email сервер отвечает одинаково,
+        чтобы нельзя было выяснить, какие адреса зарегистрированы.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Вход выполнен
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /me:
+    get:
+      tags: [me]
+      summary: Мой профиль
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Профиль текущего пользователя
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+    put:
+      tags: [me]
+      summary: Заменить свой профиль целиком (имя, email, возраст)
+      description: Пароль здесь не меняется. Поле age, которого нет в запросе, очищается.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProfileRequest" }
+      responses:
+        "200":
+          description: Профиль обновлён
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      tags: [me]
+      summary: Удалить свой аккаунт
+      description: Токен перестаёт действовать сразу, не дожидаясь истечения срока.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204":
+          description: Аккаунт удалён, тела ответа нет
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /users:
+    get:
+      tags: [users]
+      summary: Список пользователей
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Список пользователей
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    get:
+      tags: [users]
+      summary: Получить пользователя по id
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Пользователь найден
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /posts:
+    get:
+      tags: [posts]
+      summary: Список постов (новые первыми)
+      description: >
+        Авторы приходят вместе с постами одним запросом к базе. Глубина страниц
+        ограничена: offset не больше 10000.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: author_id, in: query, schema: { type: integer, format: int64, minimum: 1 }, description: Только посты этого автора }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
+      responses:
+        "200":
+          description: Список постов (пустой список — это [])
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Post" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+    post:
+      tags: [posts]
+      summary: Создать пост (автор — владелец токена)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreatePostRequest" }
+      responses:
+        "201":
+          description: Пост создан
+          headers:
+            Location:
+              schema: { type: string, example: /posts/1 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Post" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /posts/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    get:
+      tags: [posts]
+      summary: Получить пост
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Пост найден
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Post" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    put:
+      tags: [posts]
+      summary: Изменить свой пост (оптимистичная блокировка)
+      description: >
+        Нужно прислать `version` — ту версию, которую вы прочитали. Если пост с тех
+        пор изменили (в том числе вы сами из другой вкладки), ответ 409
+        `version_conflict`: перечитайте пост и повторите правку. Лайки версию не меняют.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePostRequest" }
+      responses:
+        "200":
+          description: Пост изменён, version увеличена на 1
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Post" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      tags: [posts]
+      summary: Удалить свой пост
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204":
+          description: Пост удалён вместе с лайками, тела ответа нет
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /posts/{id}/like:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    put:
+      tags: [posts]
+      summary: Поставить лайк (идемпотентно)
+      description: Повторный лайк того же пользователя не меняет счётчик.
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Пост с актуальным likesCount
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Post" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+    delete:
+      tags: [posts]
+      summary: Убрать лайк (идемпотентно)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Пост с актуальным likesCount
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Post" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    User:
+      type: object
+      required: [id, name, email, createdAt]
+      properties:
+        id: { type: integer, format: int64, example: 1 }
+        name: { type: string, example: Анна }
+        email: { type: string, format: email, example: anna@example.com }
+        age: { type: integer, minimum: 1, maximum: 150, example: 30 }
+        createdAt: { type: string, format: date-time }
+    RegisterRequest:
+      type: object
+      required: [name, email, password]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100, example: Анна }
+        email: { type: string, format: email, maxLength: 254, example: anna@example.com }
+        password: { type: string, format: password, minLength: 8, maxLength: 128, example: s3cret-pass }
+        age: { type: integer, minimum: 1, maximum: 150, example: 30 }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email, example: anna@example.com }
+        password: { type: string, format: password, example: s3cret-pass }
+    ProfileRequest:
+      type: object
+      required: [name, email]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100, example: Анна К }
+        email: { type: string, format: email, maxLength: 254, example: anna@example.com }
+        age: { type: integer, minimum: 1, maximum: 150, example: 30 }
+    Session:
+      type: object
+      required: [token, expiresAt]
+      properties:
+        token: { type: string, description: JWT (HS256) }
+        expiresAt: { type: string, format: date-time }
+    Post:
+      type: object
+      required: [id, title, body, author, likesCount, version, createdAt, updatedAt]
+      properties:
+        id: { type: integer, format: int64, example: 1 }
+        title: { type: string, example: Привет }
+        body: { type: string, example: Первый пост }
+        author:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: integer, format: int64, example: 1 }
+            name: { type: string, example: Анна }
+        likesCount: { type: integer, minimum: 0, example: 3 }
+        version: { type: integer, minimum: 1, example: 1, description: Растёт при каждой правке текста }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreatePostRequest:
+      type: object
+      required: [title, body]
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200, example: Привет }
+        body: { type: string, minLength: 1, maxLength: 10000, example: Первый пост }
+    UpdatePostRequest:
+      type: object
+      required: [title, body, version]
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        body: { type: string, minLength: 1, maxLength: 10000 }
+        version: { type: integer, minimum: 1, description: Версия, которую вы прочитали }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Стабильный машинный код ошибки
+              example: validation_failed
+            message:
+              type: string
+              description: Описание для человека
+            details:
+              type: array
+              description: Ошибки по отдельным полям (только для validation_failed)
+              items:
+                type: object
+                properties:
+                  field: { type: string, example: email }
+                  message: { type: string }
+  responses:
+    BadRequest:
+      description: >
+        Некорректный запрос. Коды: validation_failed, invalid_json, empty_body,
+        unknown_field, invalid_id.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: >
+        Нет доступа. Коды: missing_token, invalid_token, token_expired,
+        invalid_credentials. В ответе заголовок `WWW-Authenticate: Bearer`.
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: Bearer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Пост принадлежит другому пользователю (forbidden)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Ресурс не найден (user_not_found или post_not_found)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Конфликт. email_taken (email занят) или version_conflict (пост успели изменить)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PayloadTooLarge:
+      description: Тело запроса больше 1 МиБ (payload_too_large)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Internal:
+      description: Внутренняя ошибка сервера (internal_error), подробности только в логе
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
